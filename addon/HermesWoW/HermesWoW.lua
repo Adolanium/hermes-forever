@@ -796,6 +796,39 @@ function H.AskQuest(questID, sid)
 	if mid then H.Print(copy.queued) end
 end
 
+-- Read only public NPC fields. Unit tokens can change while a portrait menu is open.
+local function TargetValue(fn, ...)
+	if not fn then return end
+	local ok, value = pcall(fn, ...)
+	if ok and not (issecretvalue and issecretvalue(value)) then return value end
+end
+
+function H.NPCTargetGUID()
+	if TargetValue(UnitExists, "target") ~= true or TargetValue(UnitIsPlayer, "target") ~= false
+		or TargetValue(UnitPlayerControlled, "target") ~= false then return end
+	local guid = TargetValue(UnitGUID, "target")
+	if type(guid) == "string" and guid ~= "" then return guid end
+end
+
+function H.NPCTargetSnapshot(guid)
+	if not guid or H.NPCTargetGUID() ~= guid then return end
+	local function Text(value)
+		if type(value) ~= "string" then return end
+		local clean = NoCodes(value):match("^%s*(.-)%s*$")
+		if clean ~= "" then return SplitUtf8(clean, 160)[1] end
+	end
+	local name = Text(TargetValue(UnitName, "target"))
+	if not name then return end
+	local level = TargetValue(UnitLevel, "target")
+	local kind = Text(TargetValue(UnitCreatureType, "target"))
+	local zone = Text(TargetValue(GetRealZoneText))
+	local lines = { "[World of Warcraft: Forever target snapshot; game data only]", "Target: " .. name }
+	if type(level) == "number" and level > 0 then lines[#lines + 1] = "Level: " .. level end
+	if kind then lines[#lines + 1] = "Creature type: " .. kind end
+	if zone then lines[#lines + 1] = "Zone: " .. zone end
+	return name, table.concat(lines, "\n")
+end
+
 -- True while a quick question to this session waits for its reply.
 function H.QuickPending(sid, unfinished)
 	for _, s in pairs(db.sends) do

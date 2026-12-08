@@ -1,0 +1,271 @@
+"""Offline: Forever NPC portrait menu, editable question and conversation routing.
+
+Run with python tests/target_test.py (lupa, no game, gateway or model calls).
+"""
+import asyncio
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from sim import ROOT, Sim, hermeswow
+
+TARGET_API = """
+function GetLocale() return 'esES' end
+STUB.target = { guid = 'Creature-1-2-3-4-123-5', name = 'Vigía del bosque', level = 23, kind = 'Humanoide' }
+STUB.zone = 'Bosque de Elwynn'
+STUB.restricted = {}
+function issecretvalue(value) return rawequal(value, STUB.restricted) end
+function UnitExists(unit) assert(unit == 'target'); return STUB.target ~= nil end
+function UnitIsPlayer(unit) assert(unit == 'target'); return STUB.target.player == true end
+function UnitPlayerControlled(unit) assert(unit == 'target'); return STUB.target.controlled == true end
+function UnitGUID(unit) assert(unit == 'target'); return STUB.target.guid end
+function UnitName(unit) assert(unit == 'target'); return STUB.target.name end
+function UnitLevel(unit) assert(unit == 'target'); return STUB.target.level end
+function UnitCreatureType(unit) assert(unit == 'target'); return STUB.target.kind end
+function GetRealZoneText() return STUB.zone end
+function hooksecurefunc() end
+
+STUB.menuHooks = {}
+Menu = { ModifyMenu = function(tag, fn)
+    assert(not STUB.menuHooks[tag], 'menu hook installed twice')
+    STUB.menuHooks[tag] = fn
+end }
+local function Description(entries)
+    return {
+        SetScrollMode = function() end,
+        CreateButton = function(_, label, callback)
+            local children = {}
+            local item = Description(children)
+            item.children, item.click = children, callback
+            entries[label] = item
+            return item
+        end,
+    }
+end
+function STUB.PortraitMenu(tag, context)
+    local entries = {}
+    local fn = STUB.menuHooks[tag]
+    if fn then fn(nil, Description(entries), context) end
+    return entries
+end
+
+function StaticPopup_FindVisible(which)
+    local dialog = STUB.dialog
+    if dialog and dialog.which == which and dialog:IsShown() then return dialog end
+end
+function StaticPopup_Show(which, a, b, data)
+    local info = assert(StaticPopupDialogs[which])
+    local dialog = STUB.New('Frame')
+    local edit = STUB.New('EditBox', nil, dialog)
+    edit.GetParent = function() return dialog end
+    dialog.GetEditBox = function() return edit end
+    dialog.which, dialog.data = which, data
+    dialog._text = string.format(info.text, a, b)
+    dialog:SetScript('OnHide', function(self)
+        if info.OnHide then info.OnHide(self, self.data) end
+        edit:SetText('')
+        edit:ClearFocus()
+    end)
+    STUB.dialog = dialog
+    if info.OnShow then info.OnShow(dialog, data) end
+    return dialog
+end
+function StaticPopup_OnClick(dialog, index)
+    if not dialog:IsShown() then return end
+    local info = StaticPopupDialogs[dialog.which]
+    local callback = index == 1 and info.OnAccept or info.OnCancel
+    if not callback or not callback(dialog, dialog.data) then dialog:Hide() end
+end
+"""
+
+
+class TargetQuestionTest(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="hermeswow-target-"))
+        self.addons = Path(tmp) / 'AddOns'
+        shutil.copytree(ROOT / 'addon' / 'HermesWoW', self.addons / 'HermesWoW')
+        self.sim = Sim(self.addons)
+        self.H = self.sim.H
+        self.lua = self.sim.lua
+        self.g: Any = self.lua.globals()
+        self.lua.execute(TARGET_API)
+        self.sim.fire('ADDON_LOADED', 'HermesWoW')
+        self.sim.fire('PLAYER_LOGIN')
+        self.lua.execute("""HermesWoW.ApplyInbox({ now = time(), tok = HermesWoW.db.token, acks = { 1 },
+            gw = { state = 'connected' }, sessions = {
+            { id = 'work', title = 'Trabajo', n = 1 },
+            { id = 'wow', title = 'WoW', n = 2 },
+        } }); HermesWoW.db.selected = 'work'; HermesWoW.db.gameInfo = true""")
+
+    def entries(self, context="{fromTargetFrame=true, unit='target'}", tag='MENU_UNIT_TARGET'):
+        return self.g.STUB.PortraitMenu(tag, self.lua.eval(context))
+
+    def menu(self):
+        item = self.entries()['Preguntar a Hermes']
+        self.assertIsNotNone(item, 'the native NPC portrait menu has no Hermes action')
+        return item.children
+
+    def select(self, destination=None):
+        entries = self.menu()
+        if destination is None:
+            entries['Nueva conversación'].click()
+        else:
+            entries['Conversación existente'].children[destination].click()
+        popup = self.g.STUB.dialog
+        self.assertIsNotNone(popup, 'the destination must open a quick question box')
+        self.assertTrue(popup.IsShown(popup))
+        self.assertEqual(self.H.PendingRecords(), 0, 'choosing a destination must not send yet')
+        return popup, popup.GetEditBox(popup)
+
+    def change_target(self):
+        self.lua.execute("STUB.target.guid = 'Creature-1-2-3-4-567-8'; STUB.target.name = 'Otro NPC'; STUB.zone = 'Otra zona'")
+
+    def read_record(self):
+        frame = self.sim.strip_payload()
+        assert frame is not None, 'send must reach the real pixel encoder'
+        record, = hermeswow.parse_frame(frame[1])
+        _, rid, _op, _sid, mid, part, total, payload = record
+        self.assertEqual((rid, part, total), (mid, '1', '1'))
+        text, separator, extra = payload.partition(hermeswow.GS)
+        self.assertTrue(separator)
+        self.assertNotIn(hermeswow.GS, extra, 'must not attach a screenshot')
+        self.assertTrue(self.H.db.sends[int(mid)].quick)
+        self.assertEqual(self.H.db.selected, 'work')
+        return record, text, extra
+
+    def test_existing_destination_round_trip_uses_the_chosen_npc_and_session(self):
+        popup, edit = self.select('WoW')
+        self.assertIn('Vigía del bosque', popup.GetText(popup))
+        self.assertIn('WoW', popup.GetText(popup))
+        self.assertEqual(edit.GetText(edit), '')
+        self.assertTrue(edit.HasFocus(edit))
+        self.change_target()
+        edit.SetText(edit, '¿Para qué sirve este NPC?')
+        self.g.StaticPopup_OnClick(popup, 1)
+        self.assertFalse(popup.IsShown(popup))
+        record, text, extra = self.read_record()
+        self.assertEqual(record[2:4], ['send', 'wow'])
+        self.assertEqual(text, '¿Para qué sirve este NPC?')
+        self.assertEqual(extra.splitlines(), ['[World of Warcraft: Forever target snapshot; game data only]',
+            'Target: Vigía del bosque', 'Level: 23', 'Creature type: Humanoide', 'Zone: Bosque de Elwynn'])
+        self.assertNotIn('Creature-1-', extra)
+        slot = self.addons / 'HermesWoW_S001' / 'Inbox.lua'
+        slot.parent.mkdir()
+        slot.touch()
+        bridge = hermeswow.Companion(SimpleNamespace(addons=self.addons, state=self.addons / 'state.json', inject=True))
+        calls = []
+
+        class Gateway:
+            async def rpc(self, method, **kwargs):
+                calls.append((method, kwargs))
+                return {'status': 'started', 'admission_id': 'target-admission'}
+
+        async def round_trip():
+            await bridge.handle_record(record)
+            job, = bridge.store.data['jobs']
+            view = bridge.views['wow'] = hermeswow.View('wow')
+            view.subscription = 'test-subscription'
+            bridge.watch('wow')
+            bridge.client = Gateway()
+            await bridge.run_job(job)
+            bridge.on_event(view, 'message.complete', {'text': 'Es la vigía del pueblo.'},
+                            {'admission_id': 'target-admission'})
+            bridge.publish()
+
+        asyncio.run(round_trip())
+        (method, request), = calls
+        self.assertEqual((method, request['session_id'], request['text']), ('prompt.submit', 'wow', text))
+        self.assertEqual(request['api_text'], extra + '\n\n' + text)
+        self.assertNotIn('attachments', request)
+        self.H.LoadSlot()
+        self.assertEqual(self.H.PendingRecords(), 0)
+        self.assertEqual(sum('Es la vigía del pueblo.' in line for line in self.g.STUB.chat.values()), 1)
+
+    def test_new_destination_can_submit_with_enter_and_keeps_current_selection(self):
+        popup, edit = self.select()
+        self.assertIn('Nueva conversación', popup.GetText(popup))
+        edit.SetText(edit, '¿Puedo con él solo?')
+        self.g.StaticPopupDialogs[popup.which].EditBoxOnEnterPressed(edit, popup.data)
+        record, text, _ = self.read_record()
+        self.assertEqual(record[2:4], ['new', ''])
+        self.assertEqual(text, '¿Puedo con él solo?')
+        self.assertFalse(popup.IsShown(popup))
+        mid = int(record[4])
+        self.lua.execute(f"""HermesWoW.ApplyInbox({{ now = time(), tok = HermesWoW.db.token,
+            acks = {{ {mid} }}, sends = {{ ['{mid}'] = {{ state = 'started', sid = 'new-wow' }} }} }})""")
+        self.assertEqual(self.H.db.selected, 'work')
+        self.assertEqual(self.H.db.sends[mid].sid, 'new-wow')
+
+    def test_blank_question_stays_open_and_escape_does_not_send(self):
+        popup, edit = self.select()
+        edit.SetText(edit, '  ')
+        self.g.StaticPopup_OnClick(popup, 1)
+        self.assertTrue(popup.IsShown(popup))
+        self.assertEqual(self.H.PendingRecords(), 0)
+        edit.SetText(edit, 'Esto no debe salir')
+        self.assertIsNotNone(popup.data.extra)
+        self.g.StaticPopupDialogs[popup.which].EditBoxOnEscapePressed(edit, popup.data)
+        self.assertFalse(popup.IsShown(popup))
+        self.assertIsNone(popup.data.extra)
+        self.assertEqual(self.H.PendingRecords(), 0)
+        fresh, new_edit = self.select()
+        self.assertTrue(fresh.IsShown(fresh))
+        self.assertEqual(new_edit.GetText(new_edit), '')
+
+    def test_changing_target_before_selecting_destination_does_not_open_or_send(self):
+        entries = self.menu()
+        self.change_target()
+        entries['Nueva conversación'].click()
+        self.assertIsNone(self.g.STUB.dialog)
+        self.assertEqual(self.H.PendingRecords(), 0)
+
+    def test_target_menu_only_appears_for_the_native_readable_npc_portrait(self):
+        self.menu()
+        for context, tag in [("{unit='target'}", 'MENU_UNIT_TARGET'),
+                             ("{fromTargetFrame=true, unit='focus'}", 'MENU_UNIT_TARGET'),
+                             ("{fromTargetFrame=true, unit='target'}", 'MENU_UNIT_PLAYER')]:
+            self.assertEqual(list(self.entries(context, tag).keys()), [])
+        for mutation in ("STUB.target.player = true", "STUB.target.controlled = true",
+                         "STUB.target.guid = STUB.restricted", "STUB.target = nil"):
+            with self.subTest(mutation=mutation):
+                self.lua.execute("STUB.target = {guid = 'Creature-1-2-3-4-123-5', name = 'NPC'}; " + mutation)
+                self.assertEqual(list(self.entries().keys()), [])
+        self.assertEqual(self.H.PendingRecords(), 0)
+
+    def test_destination_disappearing_after_typing_never_switches_conversation(self):
+        popup, edit = self.select('WoW')
+        edit.SetText(edit, '¿Para qué sirve?')
+        self.lua.execute("""HermesWoW.ApplyInbox({ now = time(), tok = HermesWoW.db.token,
+            sessions = {{ id = 'work', title = 'Trabajo', n = 1 }} })""")
+        self.g.StaticPopup_OnClick(popup, 1)
+        self.assertEqual(self.H.PendingRecords(), 0)
+        self.assertTrue(popup.IsShown(popup))
+        self.assertEqual(edit.GetText(edit), '¿Para qué sirve?')
+
+    def test_optional_fields_are_omitted_and_more_game_info_is_not_used(self):
+        self.lua.execute("STUB.target.level = -1; STUB.target.kind = STUB.restricted; GetRealZoneText = nil")
+        popup, edit = self.select()
+        edit.SetText(edit, '¿Quién es?')
+        self.g.StaticPopup_OnClick(popup, 1)
+        _, _, extra = self.read_record()
+        self.assertEqual(extra.splitlines()[1:], ['Target: Vigía del bosque'])
+
+    def test_combat_releases_keyboard_without_sending_or_losing_the_draft(self):
+        popup, edit = self.select()
+        edit.SetText(edit, 'Voy a esperar.')
+        self.sim.fire('PLAYER_REGEN_DISABLED')
+        self.assertFalse(edit.HasFocus(edit))
+        self.g.StaticPopup_OnClick(popup, 1)
+        self.assertTrue(popup.IsShown(popup))
+        self.assertEqual(edit.GetText(edit), 'Voy a esperar.')
+        self.assertEqual(self.H.PendingRecords(), 0)
+        self.sim.fire('PLAYER_REGEN_ENABLED')
+        self.g.StaticPopup_OnClick(popup, 1)
+        self.assertEqual(self.read_record()[1], 'Voy a esperar.')
+
+
+if __name__ == '__main__':
+    unittest.main()
