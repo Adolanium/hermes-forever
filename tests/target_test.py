@@ -194,10 +194,86 @@ class TargetQuestionTest(unittest.TestCase):
         self.assertEqual(text, '¿Puedo con él solo?')
         self.assertFalse(popup.IsShown(popup))
         mid = int(record[4])
-        self.lua.execute(f"""HermesWoW.ApplyInbox({{ now = time(), tok = HermesWoW.db.token,
-            acks = {{ {mid} }}, sends = {{ ['{mid}'] = {{ state = 'started', sid = 'new-wow' }} }} }})""")
+        slot = self.addons / 'HermesWoW_S001' / 'Inbox.lua'
+        slot.parent.mkdir()
+        slot.touch()
+        bridge = hermeswow.Companion(SimpleNamespace(addons=self.addons, state=self.addons / 'state.json', inject=True))
+        tok = self.H.db.token
+        # Open is what sets the companion's selected view and its history window.
+        work_rows = [{'r': 'assistant', 't': f'History {i + 1}'} for i in range(24)]
+
+        class Gateway:
+            async def rpc(self, method, **kwargs):
+                if method == 'session.create':
+                    return {'session_id': 'new-wow', 'subscription_id': 'new-subscription'}
+                if method == 'prompt.submit':
+                    return {'status': 'started', 'admission_id': 'target-admission'}
+                raise AssertionError(method)
+
+        async def round_trip():
+            await bridge.handle_record([tok, '999', 'open', 'work', '40'])
+            await asyncio.sleep(0)
+            bridge.views['work'].rows = work_rows
+            bridge.publish()
+            self.lua.execute(slot.read_text('utf-8'))
+            self.H.ApplyInbox(self.g.HermesWoW_Inbox)
+            self.assertEqual(self.H.View('work').shown, len(work_rows))
+            await bridge.handle_record(record)
+            job, = bridge.store.data['jobs']
+            bridge.client = Gateway()
+            await bridge.run_job(job)
+            bridge.publish()
+
+        asyncio.run(round_trip())
+        self.lua.execute(slot.read_text('utf-8'))
+        self.H.ApplyInbox(self.g.HermesWoW_Inbox)
         self.assertEqual(self.H.db.selected, 'work')
         self.assertEqual(self.H.db.sends[mid].sid, 'new-wow')
+        self.assertEqual(self.H.View('work').shown, len(work_rows), 'the open history must not be demoted')
+
+    def test_normal_new_message_still_opens_the_created_session(self):
+        mid = self.H.Send(None, 'Pregunta normal')
+        self.assertIsNotNone(mid)
+        frame = self.sim.strip_payload()
+        assert frame is not None
+        record, = hermeswow.parse_frame(frame[1])
+        bridge = hermeswow.Companion(SimpleNamespace(addons=self.addons, state=self.addons / 'state.json', inject=True))
+        tok = self.H.db.token
+        rows = [{'role': 'assistant', 'content': f'History {i + 1}'} for i in range(24)]
+
+        class Gateway:
+            async def rpc(self, method, **kwargs):
+                if method in ('session.create', 'session.resume'):
+                    return {'session_id': 'foreground', 'subscription_id': 'foreground-subscription', 'messages': rows}
+                if method == 'prompt.submit':
+                    return {'status': 'started', 'admission_id': 'foreground-admission'}
+                raise AssertionError(method)
+
+        def apply_inbox():
+            self.lua.execute(bridge.inbox())
+            self.H.ApplyInbox(self.g.HermesWoW_Inbox)
+
+        async def round_trip():
+            await bridge.handle_record(record)
+            job, = bridge.store.data['jobs']
+            bridge.client = Gateway()
+            await bridge.run_job(job)
+            apply_inbox()
+            self.assertEqual(self.H.db.selected, 'foreground')
+            opened = self.sim.strip_payload()
+            assert opened is not None
+            request, = hermeswow.parse_frame(opened[1])
+            self.assertEqual(request[2:4], ['open', 'foreground'])
+            await bridge.handle_record(request)
+            await asyncio.sleep(0)
+            apply_inbox()
+
+        asyncio.run(round_trip())
+        self.assertEqual(bridge.selected[tok], 'foreground')
+        view = self.H.View('foreground')
+        self.assertEqual(view.shown, len(rows) + 1)
+        self.assertEqual(view.msgs[1].t, 'History 1')
+        self.assertEqual(view.msgs[view.shown].t, 'Pregunta normal')
 
     def test_blank_question_stays_open_and_escape_does_not_send(self):
         popup, edit = self.select()
