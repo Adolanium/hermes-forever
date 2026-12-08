@@ -125,8 +125,14 @@ end
 -- Pixel strip (out)
 ---------------------------------------------------------------------------
 
-local strip
+local STRIP_WINDOW, STRIP_RETRY_DELAY = 2, 30
+local strip, stripHideAt, stripRetryAt
 local cells = {}
+
+local function HideStrip()
+	if strip then strip:Hide() end
+	stripHideAt, stripRetryAt = nil, nil
+end
 
 local function EnsureStrip()
 	if strip then return strip end
@@ -146,8 +152,7 @@ end
 local function DrawStrip(id, payload)
 	local values = Codec.Encode(id % 65536, payload)
 	local s = EnsureStrip()
-	-- The decoder stops at the frame length; leave unused cells transparent.
-	local total = #values
+	local total = math.ceil(#values / CELLS_PER_ROW) * CELLS_PER_ROW
 	for i = 1, total do
 		local t = cells[i]
 		if not t then
@@ -156,7 +161,7 @@ local function DrawStrip(id, payload)
 			t:SetPoint("TOPLEFT", s, "TOPLEFT", ((i - 1) % CELLS_PER_ROW) * CELL, -math.floor((i - 1) / CELLS_PER_ROW) * CELL)
 			cells[i] = t
 		end
-		t:SetColorTexture(Codec.CellColor(values[i]))
+		t:SetColorTexture(Codec.CellColor(values[i] or 0))
 		t:Show()
 	end
 	for i = total + 1, #cells do cells[i]:Hide() end
@@ -182,12 +187,21 @@ function H.RefreshStrip()
 		rec.shownAt = rec.shownAt or Now()
 	end
 	if not first then
-		if strip then strip:Hide() end
-		run.stripShown = false
+		HideStrip()
 		return
 	end
 	DrawStrip(first, table.concat(parts, RS))
-	run.stripShown = true
+	stripHideAt, stripRetryAt = Now() + STRIP_WINDOW, nil
+end
+
+local function PendingScreenshot()
+	for _, rec in ipairs(db.outbox) do
+		if rec.op == "send" or rec.op == "new" then
+			local send = db.sends[tonumber(rec.f and rec.f[2])]
+			if send and send.shot == "wanted" then return true end
+		end
+	end
+	return false
 end
 
 function H.Enqueue(op, fields)
@@ -960,6 +974,16 @@ local function Tick()
 	if run.loadAt and now >= run.loadAt and not run.slotsExhausted and not run.slotsBroken then
 		run.loadAt = nil
 		LoadSlot()
+	end
+	-- A missing acknowledgement must not leave the transport visible indefinitely.
+	-- Keep the queued records and give a late companion another chance to read them.
+	-- Keep screenshot delivery unchanged: deferring one until the next retry could
+	-- capture the conversation after the screenshot UI restores it.
+	if stripHideAt and now >= stripHideAt and not PendingScreenshot() then
+		HideStrip()
+		stripRetryAt = now + STRIP_RETRY_DELAY
+	elseif stripRetryAt and now >= stripRetryAt then
+		H.RefreshStrip()
 	end
 	if H.OnTick then H.OnTick() end
 end
