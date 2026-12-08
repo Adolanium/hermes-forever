@@ -146,7 +146,8 @@ end
 local function DrawStrip(id, payload)
 	local values = Codec.Encode(id % 65536, payload)
 	local s = EnsureStrip()
-	local total = math.ceil(#values / CELLS_PER_ROW) * CELLS_PER_ROW
+	-- The decoder stops at the frame length; leave unused cells transparent.
+	local total = #values
 	for i = 1, total do
 		local t = cells[i]
 		if not t then
@@ -155,7 +156,7 @@ local function DrawStrip(id, payload)
 			t:SetPoint("TOPLEFT", s, "TOPLEFT", ((i - 1) % CELLS_PER_ROW) * CELL, -math.floor((i - 1) / CELLS_PER_ROW) * CELL)
 			cells[i] = t
 		end
-		t:SetColorTexture(Codec.CellColor(values[i] or 0))
+		t:SetColorTexture(Codec.CellColor(values[i]))
 		t:Show()
 	end
 	for i = total + 1, #cells do cells[i]:Hide() end
