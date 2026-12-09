@@ -1122,6 +1122,8 @@ end
 local TARGET_COPY = {
 	en = {
 		prompt = "Ask Hermes about %s\nTo: %s",
+		questItems = "Include active quests",
+		questHelp = "Attach only the items you still need for active quests and their progress. No inventory or screenshot.",
 		send = "Send",
 		cancel = "Cancel",
 		stale = "The target changed or its details are unavailable. Open its portrait menu again.",
@@ -1132,6 +1134,8 @@ local TARGET_COPY = {
 	},
 	es = {
 		prompt = "Preguntar a Hermes por %s\nPara: %s",
+		questItems = "Incluir misiones activas",
+		questHelp = "Adjunta solo los objetos que te faltan para misiones activas y su progreso. Sin inventario ni captura.",
 		send = "Enviar",
 		cancel = "Cancelar",
 		stale = "El objetivo ha cambiado o sus datos no están disponibles. Vuelve a abrir el menú del retrato.",
@@ -1146,6 +1150,16 @@ local function SetupTargetQuestion()
 	if not (Menu and Menu.ModifyMenu and StaticPopup_Show and StaticPopup_FindVisible) then return end
 	local locale = GetLocale and GetLocale()
 	local copy = (locale == "esES" or locale == "esMX") and TARGET_COPY.es or TARGET_COPY.en
+	local questRow = CreateFrame("Frame", nil, UIParent)
+	questRow:SetSize(250, 24)
+	questRow:Hide()
+	local questCheck = CreateFrame("CheckButton", nil, questRow, "UICheckButtonTemplate")
+	questCheck:SetSize(24, 24)
+	questCheck:SetPoint("LEFT")
+	local label = questCheck:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+	label:SetPoint("LEFT", questCheck, "RIGHT", 2, 0)
+	label:SetText(copy.questItems)
+	Tooltip(questCheck, function(tt) tt:AddLine(copy.questHelp, nil, nil, nil, true) end)
 	StaticPopupDialogs[TARGET_POPUP] = {
 		text = copy.prompt,
 		button1 = copy.send,
@@ -1172,7 +1186,10 @@ local function SetupTargetQuestion()
 				return true
 			end
 			local text = dialog:GetEditBox():GetText():gsub("||", "|")
-			local mid = H.Send(sid, text, draft.extra, not sid and H.db.newModel or nil, { quick = true, keepSelection = true })
+			if not text:find("%S") then return true end
+			local extra = draft.extra
+			if questCheck:GetChecked() then extra = extra .. "\n\n" .. H.QuestItemContext() end
+			local mid = H.Send(sid, text, extra, not sid and H.db.newModel or nil, { quick = true, keepSelection = true })
 			if not mid then return true end
 			H.Print(copy.queued)
 		end,
@@ -1188,7 +1205,8 @@ local function SetupTargetQuestion()
 			if H.InCombat() or StaticPopup_FindVisible(TARGET_POPUP) then return end
 			local name, extra = H.NPCTargetSnapshot(guid)
 			if not name then H.Print(copy.stale) return end
-			StaticPopup_Show(TARGET_POPUP, H.Escape(name), H.Escape(label), { sid = sid, extra = extra })
+			questCheck:SetChecked(false)
+			StaticPopup_Show(TARGET_POPUP, H.Escape(name), H.Escape(label), { sid = sid, extra = extra }, questRow)
 		end)
 	end)
 end

@@ -28,6 +28,47 @@ function UnitCreatureType(unit) assert(unit == 'target'); return STUB.target.kin
 function GetRealZoneText() return STUB.zone end
 function hooksecurefunc() end
 
+STUB.questReads, STUB.objectiveReads, STUB.have = 0, 0, 1
+STUB.quests = {
+    { isHeader = true, questID = 0, title = 'Header' },
+    { questID = 42, title = 'Colmillos del bosque' },
+    { questID = 43, title = 'Misión terminada' },
+    { questID = 44, title = 'Hidden quest', isHidden = true },
+    { questID = 45, title = 'Entrega sin objetivos' },
+}
+C_QuestLog = {
+    GetNumQuestLogEntries = function() STUB.questReads = STUB.questReads + 1; return #STUB.quests, 4 end,
+    GetInfo = function(index) return STUB.quests[index] end,
+    IsComplete = function(id) return id == 43 end,
+    GetQuestObjectives = function(id)
+        STUB.objectiveReads = STUB.objectiveReads + 1
+        if id ~= 42 then return nil end
+        return {
+            { text = '|cffabcdefColmillos|r', type = 'item', numFulfilled = STUB.have, numRequired = 8, finished = false },
+            { text = 'Lobos', type = 'monster', numFulfilled = 2, numRequired = 5, finished = false },
+            { text = 'Llave conseguida', type = 'item', numFulfilled = 1, numRequired = 1, finished = true },
+            { text = 'Frasco obtenido', type = 'item', numFulfilled = 1, numRequired = 1, finished = false },
+            { text = 'Habla con la vigía', type = 'event', numFulfilled = 0, numRequired = 0, finished = false },
+        }
+    end,
+}
+
+-- Keep widget introspection in the fixture, not in the addon.
+STUB.questChecks = {}
+local Create = CreateFrame
+function CreateFrame(kind, name, parent, template)
+    local frame = Create(kind, name, parent, template)
+    frame.SetParent = function(self, owner) self._parent = owner end
+    if kind == 'CheckButton' then table.insert(STUB.questChecks, frame) end
+    return frame
+end
+function STUB.PopupCheck()
+    for _, check in ipairs(STUB.questChecks) do
+        if STUB.dialog.insertedFrame and (check == STUB.dialog.insertedFrame
+                or check._parent == STUB.dialog.insertedFrame) then return check end
+    end
+end
+
 STUB.menuHooks = {}
 Menu = { ModifyMenu = function(tag, fn)
     assert(not STUB.menuHooks[tag], 'menu hook installed twice')
@@ -56,18 +97,22 @@ function StaticPopup_FindVisible(which)
     local dialog = STUB.dialog
     if dialog and dialog.which == which and dialog:IsShown() then return dialog end
 end
-function StaticPopup_Show(which, a, b, data)
+function StaticPopup_Show(which, a, b, data, insertedFrame)
     local info = assert(StaticPopupDialogs[which])
     local dialog = STUB.New('Frame')
     local edit = STUB.New('EditBox', nil, dialog)
     edit.GetParent = function() return dialog end
     dialog.GetEditBox = function() return edit end
-    dialog.which, dialog.data = which, data
+    dialog.which, dialog.data, dialog.insertedFrame = which, data, insertedFrame
+    if insertedFrame then insertedFrame:SetParent(dialog); insertedFrame:Show() end
     dialog._text = string.format(info.text, a, b)
     dialog:SetScript('OnHide', function(self)
         if info.OnHide then info.OnHide(self, self.data) end
         edit:SetText('')
         edit:ClearFocus()
+        if self.insertedFrame then
+            self.insertedFrame:Hide(); self.insertedFrame:SetParent(nil); self.insertedFrame = nil
+        end
     end)
     STUB.dialog = dialog
     if info.OnShow then info.OnShow(dialog, data) end
@@ -98,7 +143,7 @@ class TargetQuestionTest(unittest.TestCase):
             gw = { state = 'connected' }, sessions = {
             { id = 'work', title = 'Trabajo', n = 1 },
             { id = 'wow', title = 'WoW', n = 2 },
-        } }); HermesWoW.db.selected = 'work'; HermesWoW.db.gameInfo = true""")
+        } }); HermesWoW.db.selected = 'work'; HermesWoW.db.context = true""")
 
     def entries(self, context="{fromTargetFrame=true, unit='target'}", tag='MENU_UNIT_TARGET'):
         return self.g.STUB.PortraitMenu(tag, self.lua.eval(context))
@@ -135,6 +180,111 @@ class TargetQuestionTest(unittest.TestCase):
         self.assertTrue(self.H.db.sends[int(mid)].quick)
         self.assertEqual(self.H.db.selected, 'work')
         return record, text, extra
+
+    def quest_check(self):
+        check = self.g.STUB.PopupCheck()
+        self.assertIsNotNone(check, 'the question box must offer a quest context checkbox')
+        return check
+
+    def test_quest_context_is_off_by_default_even_with_game_info_enabled(self):
+        popup, edit = self.select()
+        check = self.quest_check()
+        self.assertFalse(check.GetChecked(check))
+        edit.SetText(edit, '¿Qué suelta?')
+        self.g.StaticPopup_OnClick(popup, 1)
+        self.assertEqual(self.g.STUB.questReads, 0)
+        self.assertEqual(self.g.STUB.objectiveReads, 0)
+        _, _, extra = self.read_record()
+        self.assertNotIn('quest item', extra.lower())
+        self.assertNotIn('Colmillos', extra)
+
+    def test_opt_in_adds_current_unfinished_item_objectives_and_not_other_data(self):
+        popup, edit = self.select('WoW')
+        check = self.quest_check()
+        check.SetChecked(check, True)
+        self.assertEqual(self.g.STUB.questReads, 0)
+        self.assertEqual(self.H.PendingRecords(), 0)
+        self.change_target()
+        self.g.STUB.have = 3
+        edit.SetText(edit, '¿Este bicho suelta algo que me falta?')
+        self.g.StaticPopupDialogs[popup.which].EditBoxOnEnterPressed(edit, popup.data)
+        record, text, extra = self.read_record()
+        self.assertEqual(record[2:4], ['send', 'wow'])
+        self.assertEqual(text, '¿Este bicho suelta algo que me falta?')
+        self.assertIn('Target: Vigía del bosque', extra)
+        self.assertNotIn('Otro NPC', extra)
+        self.assertIn('Colmillos del bosque', extra)
+        self.assertIn('Colmillos [3/8]', extra)
+        self.assertIn('confirm', extra.lower())
+        self.assertEqual(self.g.STUB.questReads, 1)
+        for forbidden in ('Misión terminada', 'Hidden quest', 'Lobos', 'Llave conseguida',
+                          'Frasco obtenido', 'Habla con la vigía', 'Quest log:', 'coordinates', '|cff'):
+            self.assertNotIn(forbidden, extra)
+
+    def test_cancelling_does_not_read_quests_and_resets_the_checkbox(self):
+        popup, edit = self.select()
+        check = self.quest_check()
+        check.SetChecked(check, True)
+        edit.SetText(edit, 'No mandar')
+        self.g.StaticPopup_OnClick(popup, 2)
+        self.assertFalse(popup.IsShown(popup))
+        self.assertEqual(self.H.PendingRecords(), 0)
+        self.assertEqual(self.g.STUB.questReads, 0)
+        self.select()
+        fresh_check = self.quest_check()
+        self.assertFalse(fresh_check.GetChecked(fresh_check))
+
+    def test_quest_context_budget_bounds_localized_objective_text(self):
+        popup, edit = self.select()
+        check = self.quest_check()
+        check.SetChecked(check, True)
+        self.lua.execute("""
+            C_QuestLog.GetNumQuestLogEntries = function() return 10000 end
+            C_QuestLog.GetInfo = function(index) return { questID = index, title = string.rep('É', 300) } end
+            C_QuestLog.IsComplete = function() return false end
+            C_QuestLog.GetQuestObjectives = function(id)
+                STUB.objectiveReads = STUB.objectiveReads + 1
+                return {{ text = 'Objeto ' .. id .. ' ' .. string.rep('á', 300), type = 'item',
+                          numFulfilled = 0, numRequired = 2, finished = false }}
+            end
+        """)
+        edit.SetText(edit, '¿Qué me falta?')
+        self.g.StaticPopup_OnClick(popup, 1)
+        _, _, extra = self.read_record()
+        self.assertIn('Objeto 1 ', extra)
+        self.assertIn('omitted', extra.lower())
+        self.assertLessEqual(len(extra.encode('utf-8')), 2200)
+        self.assertLessEqual(self.g.STUB.objectiveReads, 128)
+
+    def test_missing_quest_api_is_not_reported_as_no_items_needed(self):
+        self.g.C_QuestLog = None
+        popup, edit = self.select()
+        check = self.quest_check()
+        check.SetChecked(check, True)
+        edit.SetText(edit, '¿Qué me falta?')
+        self.g.StaticPopup_OnClick(popup, 1)
+        _, _, extra = self.read_record()
+        self.assertIn('unavailable', extra.lower())
+        self.assertNotIn('no unfinished', extra.lower())
+
+    def test_incomplete_quest_data_is_distinct_from_no_pending_items(self):
+        for complete in (False, True):
+            with self.subTest(complete=complete):
+                sent = self.H.db.nextId
+                if not complete:
+                    self.g.STUB.have = 8  # All known item objectives done, but quest 45 has no data.
+                else:
+                    self.lua.execute("STUB.quests = {}; HermesWoW.db.sends = {}")
+                popup, edit = self.select()
+                check = self.quest_check()
+                check.SetChecked(check, True)
+                edit.SetText(edit, f'¿Qué me falta? {sent}')
+                self.g.StaticPopup_OnClick(popup, 1)
+                _, _, extra = self.read_record()
+                self.assertEqual('no unfinished' in extra.lower(), complete)
+                self.assertEqual('unavailable' in extra.lower(), not complete)
+                self.lua.execute(f"""HermesWoW.ApplyInbox({{ now = time(), tok = HermesWoW.db.token,
+                    acks = {{ {sent} }} }})""")
 
     def test_existing_destination_round_trip_uses_the_chosen_npc_and_session(self):
         popup, edit = self.select('WoW')

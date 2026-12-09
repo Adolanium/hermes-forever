@@ -70,6 +70,10 @@ The question includes the selected NPC’s name, level, creature type and curren
 available. Changing targets after the box opens does not change the NPC in the question.
 No screenshot, player target or full Game info is sent.
 
+Check **Include active quests** to also attach unfinished item objectives from your quest log,
+with collected and required counts when the client provides them. The box is off by default
+for each question. This does not read your bags or tell Hermes what the NPC drops.
+
 ## Screenshots
 
 Check **Screenshot** (under Game info) to attach a screenshot of the game to your next

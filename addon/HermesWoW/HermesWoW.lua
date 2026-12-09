@@ -796,37 +796,99 @@ function H.AskQuest(questID, sid)
 	if mid then H.Print(copy.queued) end
 end
 
--- Read only public NPC fields. Unit tokens can change while a portrait menu is open.
-local function TargetValue(fn, ...)
-	if not fn then return end
+local function ReadPublic(fn, ...)
+	if type(fn) ~= "function" then return end
 	local ok, value = pcall(fn, ...)
 	if ok and not (issecretvalue and issecretvalue(value)) then return value end
 end
 
+local function ShortGameText(value, limit)
+	if type(value) ~= "string" then return end
+	local clean = NoCodes(value):match("^%s*(.-)%s*$")
+	if clean ~= "" then return SplitUtf8(clean, limit)[1] end
+end
+
+-- Unit tokens can change while a portrait menu is open.
 function H.NPCTargetGUID()
-	if TargetValue(UnitExists, "target") ~= true or TargetValue(UnitIsPlayer, "target") ~= false
-		or TargetValue(UnitPlayerControlled, "target") ~= false then return end
-	local guid = TargetValue(UnitGUID, "target")
+	if ReadPublic(UnitExists, "target") ~= true or ReadPublic(UnitIsPlayer, "target") ~= false
+		or ReadPublic(UnitPlayerControlled, "target") ~= false then return end
+	local guid = ReadPublic(UnitGUID, "target")
 	if type(guid) == "string" and guid ~= "" then return guid end
 end
 
 function H.NPCTargetSnapshot(guid)
 	if not guid or H.NPCTargetGUID() ~= guid then return end
-	local function Text(value)
-		if type(value) ~= "string" then return end
-		local clean = NoCodes(value):match("^%s*(.-)%s*$")
-		if clean ~= "" then return SplitUtf8(clean, 160)[1] end
-	end
-	local name = Text(TargetValue(UnitName, "target"))
+	local name = ShortGameText(ReadPublic(UnitName, "target"), 160)
 	if not name then return end
-	local level = TargetValue(UnitLevel, "target")
-	local kind = Text(TargetValue(UnitCreatureType, "target"))
-	local zone = Text(TargetValue(GetRealZoneText))
+	local level = ReadPublic(UnitLevel, "target")
+	local kind = ShortGameText(ReadPublic(UnitCreatureType, "target"), 160)
+	local zone = ShortGameText(ReadPublic(GetRealZoneText), 160)
 	local lines = { "[World of Warcraft: Forever target snapshot; game data only]", "Target: " .. name }
 	if type(level) == "number" and level > 0 then lines[#lines + 1] = "Level: " .. level end
 	if kind then lines[#lines + 1] = "Creature type: " .. kind end
 	if zone then lines[#lines + 1] = "Zone: " .. zone end
 	return name, table.concat(lines, "\n")
+end
+
+local function PendingQuestItemLine(objective, questName)
+	if type(objective) ~= "table" then return nil, true end
+	if objective.type ~= "item" or objective.finished then return end
+	local have, need = objective.numFulfilled, objective.numRequired
+	local counted = type(have) == "number" and type(need) == "number"
+		and have >= 0 and need > 0 and have % 1 == 0 and need % 1 == 0
+	if counted and have >= need then return end
+	local item = ShortGameText(objective.text, 120)
+	if not item then return nil, true end
+	local progress = counted and string.format(" [%d/%d], %d remaining", have, need, need - have) or " (progress unavailable)"
+	return "- " .. (questName and (questName .. ": ") or "") .. item .. progress
+end
+
+-- Capture only unfinished collection objectives, never inventory, rewards or other quest types.
+function H.QuestItemContext()
+	local log = C_QuestLog or {}
+	local count = ReadPublic(log.GetNumQuestLogEntries)
+	local title = "[World of Warcraft: Forever active quest items; game data only]"
+	local note = "The quest log tells you what is needed, not what this NPC drops. If you cannot confirm the source for WoW Forever, say so."
+	local unavailable = "Quest item progress unavailable in the client."
+	if type(count) ~= "number" or count < 0 or count ~= count then
+		return title .. "\n" .. unavailable .. "\n" .. note
+	end
+
+	local lines, seen = { title }, {}
+	local budget = 1450 - #title - #note - 112 -- leave room for status lines
+	local partial, omitted = false, count > 128
+	for i = 1, math.min(count, 128) do
+		local quest = ReadPublic(log.GetInfo, i)
+		if type(quest) ~= "table" then
+			partial = true
+		elseif not quest.isHeader and not quest.isHidden then
+			local id = quest.questID
+			if type(id) == "number" and id > 0 and not seen[id] and not ReadPublic(log.IsComplete, id) then
+				seen[id] = true
+				local name = ShortGameText(quest.title, 100)
+				local objectives = ReadPublic(log.GetQuestObjectives, id)
+				if type(objectives) ~= "table" then
+					partial = true
+				else
+					for j, objective in ipairs(objectives) do
+						if j > 32 then omitted = true break end
+						local line, missing = PendingQuestItemLine(objective, name)
+						partial = partial or missing
+						if line and #line + 1 <= budget then
+							lines[#lines + 1], budget = line, budget - #line - 1
+						elseif line then
+							omitted = true
+						end
+					end
+				end
+			end
+		end
+	end
+	if partial then lines[#lines + 1] = "Some quest objective data is unavailable." end
+	if omitted then lines[#lines + 1] = "Additional quest objectives omitted." end
+	if #lines == 1 then lines[#lines + 1] = "No unfinished quest item objectives found." end
+	lines[#lines + 1] = note
+	return table.concat(lines, "\n")
 end
 
 -- True while a quick question to this session waits for its reply.
