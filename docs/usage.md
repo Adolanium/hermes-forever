@@ -60,6 +60,20 @@ plus your character's level, class, race, faction, current zone and coordinates 
 It does not send your character name, realm, a screenshot or your full quest log, regardless
 of the **Game info** and **Screenshot** settings.
 
+## Ask about a target
+
+Right-click an NPC’s target portrait, choose **Ask Hermes**, then choose **New conversation**
+or a session under **Existing conversation**. Type your question and click **Send** or press
+Enter. The reply appears in chat, or in the conversation if it is already open.
+
+The question includes the selected NPC’s name, level, creature type and current zone when
+available. Changing targets after the box opens does not change the NPC in the question.
+No screenshot, player target or full Game info is sent.
+
+Check **Include active quests** to also attach unfinished item objectives from your quest log,
+with collected and required counts when the client provides them. The box is off by default
+for each question. This does not read your bags or tell Hermes what the NPC drops.
+
 ## Screenshots
 
 Check **Screenshot** (under Game info) to attach a screenshot of the game to your next
