@@ -28,6 +28,7 @@ tests/
   ui_test.py       search, pin, rename, quick questions, screenshot, combat (offline)
   conversation_test.py  transcript rendering, streaming and scroll behavior (offline)
   quest_test.py    quest details button, scoped context, and chat reply (offline)
+  target_test.py   NPC portrait menu, editable question, and chat reply (offline)
   setup_test.py    disconnected status and local /hermes setup guidance (offline)
 ```
 
@@ -91,6 +92,7 @@ python3 -B tests/notify_test.py
 python3 -B tests/ui_test.py
 python3 -B tests/conversation_test.py
 python3 -B tests/quest_test.py
+python3 -B tests/target_test.py
 python3 -B tests/setup_test.py
 ```
 

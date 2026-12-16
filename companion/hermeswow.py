@@ -1233,7 +1233,8 @@ class Companion:
                 v = self.views.setdefault(sid, View(sid))
                 self.apply_snapshot(v, snap)
                 self.watch(sid)
-                self.selected[tok] = sid
+            # Foreground sends get an "open" from the addon after this receipt.
+            # Background questions create a session without changing the open view.
             self.set_send(tok, mid, state="created", sid=sid)
             if not text.strip():
                 self.set_send(tok, mid, state="done", sid=sid)

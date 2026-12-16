@@ -859,6 +859,8 @@ function H.ShotDone()
 	if not ui.combatHidden then ui.frame:Show() end
 end
 
+local TARGET_POPUP = "HERMESWOW_ASK_TARGET"
+
 -- Combat: give the keyboard back, then hide or fade the window (db.combat), and hold sounds and
 -- toasts until combat ends.
 function H.OnCombat(on)
@@ -867,6 +869,8 @@ function H.OnCombat(on)
 		return
 	end
 	if on then
+		local question = StaticPopup_FindVisible and StaticPopup_FindVisible(TARGET_POPUP)
+		if question then question:GetEditBox():ClearFocus() end
 		if ui.input then ui.input:ClearFocus() end
 		if ui.picker then ui.picker:Hide() end
 		if ui.menu then ui.menu:Hide() end
@@ -1078,37 +1082,132 @@ function H.Toggle()
 	if ui.frame:IsShown() then ui.frame:Hide() else ui.frame:SetAlpha(1) ui.frame:Show() end
 end
 
+local function AddDestinationChoices(menu, choose)
+	local copy = H.QuestCopy()
+	menu:CreateButton(copy.new, function() choose(nil, copy.new) end)
+	local sessions = H.Sessions()
+	if #sessions == 0 then return end
+	local existing = menu:CreateButton(copy.existing)
+	existing:SetScrollMode(280)
+	local function Title(session)
+		return session.title and session.title ~= "" and session.title or copy.untitled
+	end
+	local labels = {}
+	for _, session in ipairs(sessions) do
+		local title = Title(session)
+		labels[title] = (labels[title] or 0) + 1
+	end
+	local seen = {}
+	for _, session in ipairs(sessions) do
+		local sid, title = session.id, Title(session)
+		seen[title] = (seen[title] or 0) + 1
+		local label = labels[title] > 1 and string.format("%s (%d)", title, seen[title]) or title
+		existing:CreateButton(H.Escape(label), function()
+			if H.SessionRow(sid) then choose(sid, label) end
+		end)
+	end
+end
+
 local function QuestDestinationMenu(button, panel)
 	local questID = panel.questID
 	if not panel:IsVisible() or not questID or questID <= 0 then return end
-	local copy = H.QuestCopy()
-	local function Ask(sid)
-		-- The map can switch quests while a menu is still open.
-		if panel:IsVisible() and panel.questID == questID then H.AskQuest(questID, sid) end
-	end
 	MenuUtil.CreateContextMenu(button, function(_, menu)
-		menu:CreateButton(copy.new, function() Ask(nil) end)
-		local sessions = H.Sessions()
-		if #sessions == 0 then return end
-		local existing = menu:CreateButton(copy.existing)
-		existing:SetScrollMode(280)
-		local function Title(session)
-			return session.title and session.title ~= "" and session.title or copy.untitled
-		end
-		local labels = {}
-		for _, session in ipairs(sessions) do
-			local title = Title(session)
-			labels[title] = (labels[title] or 0) + 1
-		end
-		local seen = {}
-		for _, session in ipairs(sessions) do
-			local sid, title = session.id, Title(session)
-			seen[title] = (seen[title] or 0) + 1
-			local label = labels[title] > 1 and string.format("%s (%d)", title, seen[title]) or title
-			existing:CreateButton(H.Escape(label), function()
-				if H.SessionRow(sid) then Ask(sid) end
-			end)
-		end
+		AddDestinationChoices(menu, function(sid)
+			-- The map can switch quests while a menu is still open.
+			if panel:IsVisible() and panel.questID == questID then H.AskQuest(questID, sid) end
+		end)
+	end)
+end
+
+local TARGET_COPY = {
+	en = {
+		prompt = "Ask Hermes about %s\nTo: %s",
+		questItems = "Include active quests",
+		questHelp = "Attach only the items you still need for active quests and their progress. No inventory or screenshot.",
+		send = "Send",
+		cancel = "Cancel",
+		stale = "The target changed or its details are unavailable. Open its portrait menu again.",
+		missing = "This conversation is no longer available. Open the portrait menu to choose another.",
+		busy = "Wait for the current Hermes reply before sending to this conversation.",
+		combat = "Wait until combat ends to send this question.",
+		queued = "Target question queued. The reply will appear here.",
+	},
+	es = {
+		prompt = "Preguntar a Hermes por %s\nPara: %s",
+		questItems = "Incluir misiones activas",
+		questHelp = "Adjunta solo los objetos que te faltan para misiones activas y su progreso. Sin inventario ni captura.",
+		send = "Enviar",
+		cancel = "Cancelar",
+		stale = "El objetivo ha cambiado o sus datos no están disponibles. Vuelve a abrir el menú del retrato.",
+		missing = "Esta conversación ya no está disponible. Abre el menú del retrato para elegir otra.",
+		busy = "Espera a que Hermes termine de responder antes de enviar a esta conversación.",
+		combat = "Espera a que termine el combate para enviar esta pregunta.",
+		queued = "Consulta sobre el objetivo en cola. La respuesta aparecerá aquí.",
+	},
+}
+
+local function SetupTargetQuestion()
+	if not (Menu and Menu.ModifyMenu and StaticPopup_Show and StaticPopup_FindVisible) then return end
+	local locale = GetLocale and GetLocale()
+	local copy = (locale == "esES" or locale == "esMX") and TARGET_COPY.es or TARGET_COPY.en
+	local questRow = CreateFrame("Frame", nil, UIParent)
+	questRow:SetSize(250, 24)
+	questRow:Hide()
+	local questCheck = CreateFrame("CheckButton", nil, questRow, "UICheckButtonTemplate")
+	questCheck:SetSize(24, 24)
+	questCheck:SetPoint("LEFT")
+	local label = questCheck:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+	label:SetPoint("LEFT", questCheck, "RIGHT", 2, 0)
+	label:SetText(copy.questItems)
+	Tooltip(questCheck, function(tt) tt:AddLine(copy.questHelp, nil, nil, nil, true) end)
+	StaticPopupDialogs[TARGET_POPUP] = {
+		text = copy.prompt,
+		button1 = copy.send,
+		button2 = copy.cancel,
+		hasEditBox = 1,
+		editBoxWidth = 250,
+		maxLetters = 300,
+		timeout = 0,
+		whileDead = 1,
+		hideOnEscape = 1,
+		OnShow = function(dialog) dialog:GetEditBox():SetFocus() end,
+		OnHide = function(dialog, draft)
+			dialog:GetEditBox():ClearFocus()
+			if draft then draft.extra, draft.sid = nil, nil end
+		end,
+		OnAccept = function(dialog, draft)
+			if not (draft and draft.extra) then return end
+			if H.InCombat() then H.Print(copy.combat) return true end
+			local sid = draft.sid
+			local session = sid and H.SessionRow(sid)
+			if sid and not session then H.Print(copy.missing) return true end
+			if H.Busy(sid) or H.QuickPending(sid, true) or (session and (session.status == "running" or session.status == "waiting")) then
+				H.Print(copy.busy)
+				return true
+			end
+			local text = dialog:GetEditBox():GetText():gsub("||", "|")
+			if not text:find("%S") then return true end
+			local extra = draft.extra
+			if questCheck:GetChecked() then extra = extra .. "\n\n" .. H.QuestItemContext() end
+			local mid = H.Send(sid, text, extra, not sid and H.db.newModel or nil, { quick = true, keepSelection = true })
+			if not mid then return true end
+			H.Print(copy.queued)
+		end,
+		EditBoxOnEnterPressed = function(edit) StaticPopup_OnClick(edit:GetParent(), 1) end,
+		EditBoxOnEscapePressed = function(edit) edit:GetParent():Hide() end,
+	}
+	Menu.ModifyMenu("MENU_UNIT_TARGET", function(_, menu, context)
+		if not context or not context.fromTargetFrame or context.unit ~= "target" or H.InCombat() then return end
+		local guid = H.NPCTargetGUID()
+		if not guid then return end
+		local action = menu:CreateButton(H.QuestCopy().label)
+		AddDestinationChoices(action, function(sid, label)
+			if H.InCombat() or StaticPopup_FindVisible(TARGET_POPUP) then return end
+			local name, extra = H.NPCTargetSnapshot(guid)
+			if not name then H.Print(copy.stale) return end
+			questCheck:SetChecked(false)
+			StaticPopup_Show(TARGET_POPUP, H.Escape(name), H.Escape(label), { sid = sid, extra = extra }, questRow)
+		end)
 	end)
 end
 
@@ -1381,6 +1480,7 @@ function H.CreateUI()
 	ui.slots:SetPoint("RIGHT", ui.reload, "LEFT", -8, 0)
 
 	RegisterRenamePopup()
+	SetupTargetQuestion()
 	LoadDraft()
 	f:Hide()
 end
