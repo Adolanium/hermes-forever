@@ -522,10 +522,14 @@ end
 
 local GS = "\29"   -- separates the message from model-only text in a send payload
 
+-- Lua 5.1 character classes depend on the host locale. A UTF-8 continuation
+-- byte (for example 0xAD in í) can match %c even inside a valid name.
+local ASCII_CONTROLS = "[%z\1-\31\127]"
+
 local function NoCodes(s)
 	s = tostring(s or "")
 	s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|A.-|a", "")
-	return (s:gsub("|", ""):gsub("[%c]", " "))
+	return (s:gsub("|", ""):gsub(ASCII_CONTROLS, " "))
 end
 
 -- A few lines about the character and surroundings. Every query is guarded, so an API this
@@ -873,7 +877,7 @@ function H.Pin(sid, on)
 end
 
 function H.Rename(sid, title)
-	title = (title or ""):gsub("[%c]", " "):gsub("^%s+", ""):gsub("%s+$", "")
+	title = (title or ""):gsub(ASCII_CONTROLS, " "):gsub("^%s+", ""):gsub("%s+$", "")
 	if title == "" then return end
 	local row = H.SessionRow(sid)
 	if row then row.title = title end
